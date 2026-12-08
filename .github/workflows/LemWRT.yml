@@ -1,4 +1,4 @@
-name: Build LemWRT x86_64 Final Ultra-Pro (MWAN4 + Firewall4)
+name: Build LemWRT x86_64 Final Ultra-Pro
 
 on:
   workflow_dispatch:
@@ -28,190 +28,133 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/powershell /usr/local/lib/node_modules
           sudo apt-get clean
           df -h
-
       - name: Prepare Environment
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
           gettext git libncurses5-dev libssl-dev python3-distutils rsync unzip zlib1g-dev libncurses-dev zstd p7zip-full binutils
-
       - name: Clone OpenWrt & Auto-Detect Latest Kernel Snapshot
         run: |
           git clone --depth 1 https://github.com/openwrt/openwrt.git openwrt
           cd openwrt
-          
-          # AUTO-DETECT KERNEL TERBARU & TERUPDATE DARI SERVER OPENWRT
-          LATEST_KMOD_VER=$(curl -s https://downloads.openwrt.org/snapshots/targets/x86/64/kmods/ | grep -oE '6\.[0-9]+\.[0-9]+-[0-9]+-[a-f0-9]{32}' | sort -V | tail -n 1)
+          # CUSTOM BRANDING & LOGIN TEXT
+          sed -i 's/OpenWrt/LemWRT/g' include/target.mk
+          sed -i 's/OpenWrt/LemWRT/g' package/base-files/files/usr/lib/os-release
+          sed -i 's/OpenWrt/LemWRT/g' package/base-files/files/etc/banner
+          # AUTO-DETECT KERNEL TERBARU DARI SERVER OPENWRT
+          LATEST_KMOD_VER=$(curl -s https://downloads.openwrt.org/snapshots/targets/x86/64/kmods/ | grep -oE 'kernel_6\.[0-9]+\.[0-9]+-[0-9]+-[a-f0-9]{32}' | head -n 1 | sed 's/kernel_//')
           
           if [ -n "$LATEST_KMOD_VER" ]; then
-            VER_TAG="LemWRT Snapshots (Kernel $LATEST_KMOD_VER)"
+            echo "LemWRT Snapshots (Kernel $LATEST_KMOD_VER)" > package/base-files/files/etc/openwrt_version
+            echo "Detected Latest Kernel Version: $LATEST_KMOD_VER"
           else
-            VER_TAG="LemWRT Snapshots (Kernel 6.18.55)"
+            echo "LemWRT Snapshots (Kernel 6.18.54-1-d0b7e90eb09c21d99e46e3a687a2a66d)" > package/base-files/files/etc/openwrt_version
           fi
-
-          # OVERRIDE TEXT BANNER & VERSION FILE
-          echo "$VER_TAG" > package/base-files/files/etc/openwrt_version
-          sed -i 's/OpenWrt/LemWRT/g' include/target.mk
-          sed -i 's/OpenWrt/LemWRT/g' package/base-files/files/etc/banner
-
-          # OVERRIDE STRUKTUR OS-RELEASE
-          sed -i "s/NAME=\"OpenWrt\"/NAME=\"LemWRT\"/g" package/base-files/files/usr/lib/os-release
-          sed -i "s/ID=\"openwrt\"/ID=\"lemwrt\"/g" package/base-files/files/usr/lib/os-release
-          sed -i "s/BUILD_ID=\".*\"/BUILD_ID=\"$VER_TAG\"/g" package/base-files/files/usr/lib/os-release
-          sed -i "s/PRETTY_NAME=\".*\"/PRETTY_NAME=\"$VER_TAG\"/g" package/base-files/files/usr/lib/os-release
-          sed -i "s/OPENWRT_RELEASE=\".*\"/OPENWRT_RELEASE=\"$VER_TAG\"/g" package/base-files/files/usr/lib/os-release
-
-          sed -i "s/OpenWrt SNAPSHOT/LemWRT SNAPSHOT/g" package/base-files/files/bin/config_generate 2>/dev/null || true
-
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-
       - name: Add Custom Apps & Themes
         run: |
           cd openwrt/package
-          mkdir -p custom
-          cd custom
-
           # ----------------------------------------------------
-          # INJEKSI CUSTOM LUCI APP FOR QMANAGER MODERN (JSON + NATIVE JS)
+          # INJEKSI CUSTOM LUCI APP FOR QMANAGER (3 MODEMS SUPPORT)
           # ----------------------------------------------------
-          mkdir -p luci-app-qmanager/htdocs/luci-static/resources/view/qmanager/
-          mkdir -p luci-app-qmanager/root/usr/share/luci/menu.d/
+          mkdir -p luci-app-qmanager/luasrc/controller/
+          mkdir -p luci-app-qmanager/luasrc/model/cbi/qmanager/
+          mkdir -p luci-app-qmanager/luasrc/view/qmanager/
           mkdir -p luci-app-qmanager/root/etc/config/
-
-          # 1. Config Default UCI
+          # 1. Config Default (3 Modems IP)
           cat << 'QMCONFIG' > luci-app-qmanager/root/etc/config/qmanager
           config qmanager 'main'
           	option modem1_name 'Modem 1 (Primary)'
           	option modem1_ip '192.168.224.1'
           	option modem1_port '80'
-          	option modem2_name 'Modem 2 (HiFi Air)'
-          	option modem2_ip '10.10.8.1'
+          	option modem2_name 'Modem 2 (Secondary)'
+          	option modem2_ip '192.168.8.1'
           	option modem2_port '80'
           	option modem3_name 'Modem 3 (Backup)'
           	option modem3_ip '192.168.9.1'
           	option modem3_port '80'
           QMCONFIG
-
-          # 2. JSON Menu Definition (Standard LuCI Modern)
-          cat << 'QMENU' > luci-app-qmanager/root/usr/share/luci/menu.d/luci-app-qmanager.json
-          {
-          	"admin/modem/qmanager": {
-          		"title": "QManager Multi-Modem",
-          		"action": {
-          			"type": "view",
-          			"path": "qmanager/index"
-          		},
-          		"order": 1,
-          		"depends": {
-          			"uci": { "qmanager": true }
-          		}
-          	}
+          # 2. Controller LuCI
+          cat << 'QMCTRL' > luci-app-qmanager/luasrc/controller/qmanager.lua
+          module("luci.controller.qmanager", package.seeall)
+          function index()
+              if not nixio.fs.access("/etc/config/qmanager") then
+                  return
+              end
+              entry({"admin", "modem", "qmanager"}, template("qmanager/iframe"), _("QManager Multi-Modem"), 1).dependent = true
+              entry({"admin", "modem", "qmanager_settings"}, cbi("qmanager/settings"), _("QManager Config"), 2).dependent = true
+          end
+          QMCTRL
+          # 3. Model CBI (Halaman Setting 3 IP Modem)
+          cat << 'QMSET' > luci-app-qmanager/luasrc/model/cbi/qmanager/settings.lua
+          m = Map("qmanager", translate("QManager Multi-Modem Settings"), translate("Atur Label Nama dan IP Target untuk 3 Modem Quectel/QManager"))
+          s = m:section(NamedSection, "main", "qmanager", translate("Konfigurasi Modem"))
+          -- Modem 1
+          s:option(Value, "modem1_name", translate("Modem 1 Label")).default = "Modem 1 (Primary)"
+          s:option(Value, "modem1_ip", translate("Modem 1 IP Address")).datatype = "ip4addr"
+          s:option(Value, "modem1_port", translate("Modem 1 Port")).datatype = "port"
+          -- Modem 2
+          s:option(Value, "modem2_name", translate("Modem 2 Label")).default = "Modem 2 (Secondary)"
+          s:option(Value, "modem2_ip", translate("Modem 2 IP Address")).datatype = "ip4addr"
+          s:option(Value, "modem2_port", translate("Modem 2 Port")).datatype = "port"
+          -- Modem 3
+          s:option(Value, "modem3_name", translate("Modem 3 Label")).default = "Modem 3 (Backup)"
+          s:option(Value, "modem3_ip", translate("Modem 3 IP Address")).datatype = "ip4addr"
+          s:option(Value, "modem3_port", translate("Modem 3 Port")).datatype = "port"
+          return m
+          QMSET
+          # 4. View Template (Interactive Multi-Tab iFrame)
+          cat << 'QMVIEW' > luci-app-qmanager/luasrc/view/qmanager/iframe.htm
+          <%+header%>
+          <%
+          local uci = require "luci.model.uci".cursor()
+          local m1_name = uci:get("qmanager", "main", "modem1_name") or "Modem 1"
+          local m1_ip = uci:get("qmanager", "main", "modem1_ip") or "192.168.224.1"
+          local m1_port = uci:get("qmanager", "main", "modem1_port") or "80"
+          local m1_url = "http://" .. m1_ip .. ":" .. m1_port
+          local m2_name = uci:get("qmanager", "main", "modem2_name") or "Modem 2"
+          local m2_ip = uci:get("qmanager", "main", "modem2_ip") or "192.168.8.1"
+          local m2_port = uci:get("qmanager", "main", "modem2_port") or "80"
+          local m2_url = "http://" .. m2_ip .. ":" .. m2_port
+          local m3_name = uci:get("qmanager", "main", "modem3_name") or "Modem 3"
+          local m3_ip = uci:get("qmanager", "main", "modem3_ip") or "192.168.9.1"
+          local m3_port = uci:get("qmanager", "main", "modem3_port") or "80"
+          local m3_url = "http://" .. m3_ip .. ":" .. m3_port
+          %>
+          <div class="cbi-map">
+              <h2 style="margin-bottom: 10px;"><%:QManager Multi-Modem Dashboard%></h2>
+              
+              <!-- Tab Switcher Bar -->
+              <div style="display: flex; gap: 10px; margin-bottom: 15px; align-items: center; flex-wrap: wrap;">
+                  <button id="btn-m1" class="btn cbi-button cbi-button-apply" onclick="switchModem('<%=m1_url%>', 'btn-m1')"><%=m1_name%> (<%=m1_ip%>)</button>
+                  <button id="btn-m2" class="btn cbi-button cbi-button-neutral" onclick="switchModem('<%=m2_url%>', 'btn-m2')"><%=m2_name%> (<%=m2_ip%>)</button>
+                  <button id="btn-m3" class="btn cbi-button cbi-button-neutral" onclick="switchModem('<%=m3_url%>', 'btn-m3')"><%=m3_name%> (<%=m3_ip%>)</button>
+                  <a id="ext-link" class="btn cbi-button cbi-button-action" href="<%=m1_url%>" target="_blank" style="margin-left: auto;"><%:Buka Tab Baru%></a>
+              </div>
+              <!-- Frame Display -->
+              <div style="width: 100%; height: 85vh; border: 1px solid #333; border-radius: 8px; overflow: hidden; background: #111;">
+                  <iframe id="qmanager-frame" src="<%=m1_url%>" style="width: 100%; height: 100%; border: none;"></iframe>
+              </div>
+          </div>
+          <script type="text/javascript">
+          function switchModem(url, btnId) {
+              document.getElementById('qmanager-frame').src = url;
+              document.getElementById('ext-link').href = url;
+              
+              ['btn-m1', 'btn-m2', 'btn-m3'].forEach(function(id) {
+                  var btn = document.getElementById(id);
+                  if (id === btnId) {
+                      btn.className = 'btn cbi-button cbi-button-apply';
+                  } else {
+                      btn.className = 'btn cbi-button cbi-button-neutral';
+                  }
+              });
           }
-          QMENU
-
-          # 3. JS View Component (Native JS Engine - Dashboard + Input IP Form)
-          cat << 'QMJS' > luci-app-qmanager/htdocs/luci-static/resources/view/qmanager/index.js
-          'use strict';
-          'use ui';
-          'use uci';
-          'use form';
-
-          return L.view.extend({
-          	load: function() {
-          		return L.uci.load('qmanager');
-          	},
-          	render: function() {
-          		var uci = L.uci;
-          		var form = L.form;
-
-          		var m1_name = uci.get('qmanager', 'main', 'modem1_name') || 'Modem 1 (Primary)';
-          		var m1_ip   = uci.get('qmanager', 'main', 'modem1_ip') || '192.168.224.1';
-          		var m1_port = uci.get('qmanager', 'main', 'modem1_port') || '80';
-          		var m1_url  = 'http://' + m1_ip + ':' + m1_port;
-
-          		var m2_name = uci.get('qmanager', 'main', 'modem2_name') || 'Modem 2 (HiFi Air)';
-          		var m2_ip   = uci.get('qmanager', 'main', 'modem2_ip') || '10.10.8.1';
-          		var m2_url  = 'http://' + m2_ip + '/#/login';
-
-          		var m3_name = uci.get('qmanager', 'main', 'modem3_name') || 'Modem 3 (Backup)';
-          		var m3_ip   = uci.get('qmanager', 'main', 'modem3_ip') || '192.168.9.1';
-          		var m3_port = uci.get('qmanager', 'main', 'modem3_port') || '80';
-          		var m3_url  = 'http://' + m3_ip + ':' + m3_port;
-
-          		function switchTab(url, btnId) {
-          			var frame = document.getElementById('qmanager-frame');
-          			var extLink = document.getElementById('ext-link');
-          			if (frame) frame.src = url;
-          			if (extLink) extLink.href = url;
-
-          			['btn-m1', 'btn-m2', 'btn-m3'].forEach(function(id) {
-          				var btn = document.getElementById(id);
-          				if (btn) {
-          					btn.className = (id === btnId) ? 'btn cbi-button cbi-button-apply' : 'btn cbi-button cbi-button-neutral';
-          				}
-          			});
-          		}
-
-          		var m = new form.Map('qmanager', _('QManager Multi-Modem Dashboard'), _('Kelola tampilan dashboard dan ubah konfigurasi IP modem secara langsung di bawah ini.'));
-
-          		var s_dash = m.section(form.NamedSection, 'main', 'qmanager');
-          		s_dash.render = function() {
-          			return E('div', { 'class': 'cbi-map', 'style': 'margin-bottom: 25px;' }, [
-          				E('div', { 'style': 'display: flex; gap: 10px; margin-bottom: 15px; align-items: center; flex-wrap: wrap;' }, [
-          					E('button', {
-          						'id': 'btn-m1',
-          						'class': 'btn cbi-button cbi-button-apply',
-          						'click': function() { switchTab(m1_url, 'btn-m1'); }
-          					}, m1_name + ' (' + m1_ip + ')'),
-          					E('button', {
-          						'id': 'btn-m2',
-          						'class': 'btn cbi-button cbi-button-neutral',
-          						'click': function() { switchTab(m2_url, 'btn-m2'); }
-          					}, m2_name + ' (' + m2_ip + ')'),
-          					E('button', {
-          						'id': 'btn-m3',
-          						'class': 'btn cbi-button cbi-button-neutral',
-          						'click': function() { switchTab(m3_url, 'btn-m3'); }
-          					}, m3_name + ' (' + m3_ip + ')'),
-          					E('a', {
-          						'id': 'ext-link',
-          						'class': 'btn cbi-button cbi-button-action',
-          						'href': m1_url,
-          						'target': '_blank',
-          						'style': 'margin-left: auto;'
-          					}, _('Buka Tab Baru'))
-          				]),
-          				E('div', { 'style': 'width: 100%; height: 80vh; border: 1px solid #333; border-radius: 8px; overflow: hidden; background: #111;' }, [
-          					E('iframe', {
-          						'id': 'qmanager-frame',
-          						'src': m1_url,
-          						'style': 'width: 100%; height: 100%; border: none;'
-          					})
-          				])
-          			]);
-          		};
-
-          		var s_cfg = m.section(form.NamedSection, 'main', 'qmanager', _('Pengaturan IP Target Modem'));
-
-          		s_cfg.option(form.Value, 'modem1_name', _('Modem 1 Label')).default = 'Modem 1 (Primary)';
-          		s_cfg.option(form.Value, 'modem1_ip', _('Modem 1 IP Address')).datatype = 'ip4addr';
-          		s_cfg.option(form.Value, 'modem1_port', _('Modem 1 Port')).datatype = 'port';
-
-          		s_cfg.option(form.Value, 'modem2_name', _('Modem 2 Label')).default = 'Modem 2 (Secondary)';
-          		s_cfg.option(form.Value, 'modem2_ip', _('Modem 2 IP Address')).datatype = 'ip4addr';
-          		s_cfg.option(form.Value, 'modem2_port', _('Modem 2 Port')).datatype = 'port';
-
-          		s_cfg.option(form.Value, 'modem3_name', _('Modem 3 Label')).default = 'Modem 3 (Backup)';
-          		s_cfg.option(form.Value, 'modem3_ip', _('Modem 3 IP Address')).datatype = 'ip4addr';
-          		s_cfg.option(form.Value, 'modem3_port', _('Modem 3 Port')).datatype = 'port';
-
-          		return m.render();
-          	}
-          });
-          QMJS
-
-          # 4. Package Makefile
+          </script>
+          <%+footer%>
+          QMVIEW
+          # 5. Makefile Package
           cat << 'QMMAKE' > luci-app-qmanager/Makefile
           include \$(TOPDIR)/rules.mk
           LUCI_TITLE:=LuCI Support for Multi-Modem QManager Web Dashboard
@@ -221,27 +164,7 @@ jobs:
           PKG_RELEASE:=1
           include \$(TOPDIR)/feeds/luci/luci.mk
           QMMAKE
-
-          # ----------------------------------------------------
-          # CLONE MWAN4 BACKEND (mossdef-org) & LUCI UI (brauliobo)
-          # ----------------------------------------------------
-          rm -rf /tmp/mwan4-core /tmp/mwan4-luci
-          git clone --depth 1 https://github.com/mossdef-org/mwan4.git /tmp/mwan4-core
-          if [ -f "/tmp/mwan4-core/Makefile" ]; then
-            cp -a /tmp/mwan4-core ./mwan4
-          else
-            cp -a /tmp/mwan4-core/* . 2>/dev/null || true
-          fi
-
-          git clone --depth 1 https://github.com/brauliobo/luci-app-mwan4.git /tmp/mwan4-luci
-          if [ -f "/tmp/mwan4-luci/Makefile" ]; then
-            cp -a /tmp/mwan4-luci ./luci-app-mwan4
-          else
-            cp -a /tmp/mwan4-luci/* . 2>/dev/null || true
-          fi
-          rm -rf /tmp/mwan4-core /tmp/mwan4-luci
-
-          # Clone Repositori Lainnya
+          # Integrasi Repository Eksternal IMEI Changer dari Lemi-Aemi
           rm -rf /tmp/lemi-imei-repo
           git clone --depth 1 https://github.com/lemi-aemi/build-apk.yml.git /tmp/lemi-imei-repo
           if [ -d "/tmp/lemi-imei-repo/luci-app-imei-changer" ]; then
@@ -252,33 +175,32 @@ jobs:
             cp -a /tmp/lemi-imei-repo/package/* . 2>/dev/null || true
           fi
           rm -rf /tmp/lemi-imei-repo
-
+          # Clone All-in-One NetSpeedTest & TinyFileManager dari Muink + Speedtest Onyx dari MrManiesh
           git clone --depth 1 https://github.com/muink/luci-app-netspeedtest.git
           git clone --depth 1 https://github.com/muink/luci-app-tinyfilemanager.git
           git clone --depth 1 https://github.com/MrManiesh/luci-app-speedtest-onyx.git
-          git clone --depth 1 https://github.com/sirpdboy/luci-app-netspeedtest.git luci-app-netspeedtest-sirp 2>/dev/null || true
-
+          # Clone Bandix Plus & LuCI Mobile API Support
           git clone --depth 1 https://github.com/timsaya/luci-app-bandix-plus.git
           git clone --depth 1 https://github.com/timsaya/openwrt-bandix-plus.git
           git clone --depth 1 https://github.com/cogwheel0/luci-mobile.git
-
+          # Ekstrasi Monorepo Vantage (luci-theme-vantage & luci-app-vantage)
           rm -rf /tmp/vantage-repo
           git clone --depth 1 https://github.com/anothaDev/luci-theme-vantage.git /tmp/vantage-repo
           [ -d "/tmp/vantage-repo/luci-theme-vantage" ] && cp -a /tmp/vantage-repo/luci-theme-vantage .
           [ -d "/tmp/vantage-repo/luci-app-vantage" ] && cp -a /tmp/vantage-repo/luci-app-vantage .
           rm -rf /tmp/vantage-repo
-
+          # Clone Ekosistem iStore & NAS Packages
           git clone --depth 1 https://github.com/linkease/istore.git
           git clone --depth 1 https://github.com/linkease/istore-ui.git
           git clone --depth 1 https://github.com/linkease/nas-packages.git
           git clone --depth 1 https://github.com/linkease/nas-packages-luci.git
-
+          # Clone Themes Lainnya (Proton 2025, ARWI, Argon)
           git clone --depth 1 https://github.com/ChesterGoodiny/luci-theme-proton2025.git
           git clone --depth 1 https://github.com/derisamedia/luci-theme-arwi.git
           git clone --depth 1 https://github.com/derisamedia/luci-app-arwi-dashboard.git
           git clone --depth 1 https://github.com/jerrykuku/luci-theme-argon.git
           git clone --depth 1 https://github.com/jerrykuku/luci-app-argon-config.git
-
+          # Clone 5G Modem Apps dari 4IceG & Repositori Lainnya
           git clone --depth 1 https://github.com/4IceG/luci-app-atinout.git
           git clone --depth 1 https://github.com/4IceG/luci-app-3ginfo-lite.git
           git clone --depth 1 https://github.com/4IceG/luci-app-internet-detector.git
@@ -290,33 +212,19 @@ jobs:
           git clone --depth 1 https://github.com/obsy/apcontroller.git
           git clone --depth 1 https://github.com/immortalwrt-collections/openwrt-filebrowser.git
           git clone --depth 1 https://github.com/sirpdboy/luci-app-poweroffdevice.git
-
-          cd ../..
-          ./scripts/feeds update -i
-          ./scripts/feeds install -a -p custom 2>/dev/null || ./scripts/feeds install -a
-
       - name: Inject Hybrid Pre-built Packages, Speedtest CLI, & Assets
         run: |
           cd openwrt
           mkdir -p files/tmp
           mkdir -p files/root
           mkdir -p files/usr/bin
-          mkdir -p files/usr/libexec
           mkdir -p files/etc/opkg/keys/
-
-          # Download & Install Official Ookla Speedtest CLI Binary + Symlinks Lengkap
+          # 1. Download & Install Official Ookla Speedtest CLI Binary
           wget -O /tmp/ookla-speedtest.tgz https://install.speedtest.net/app/cli/ookla-speedtest-1.2.0-linux-x86_64.tgz
           tar -xzf /tmp/ookla-speedtest.tgz -C files/usr/bin/ speedtest
           chmod +x files/usr/bin/speedtest
-          ln -sf /usr/bin/speedtest files/usr/bin/speedtest-cli
-          ln -sf /usr/bin/speedtest files/usr/libexec/speedtest
-          ln -sf /usr/bin/speedtest files/usr/libexec/speedtest-cli
           rm -f /tmp/ookla-speedtest.tgz
-
-          # Penanda Status Terpasang untuk Speedtest Onyx
-          echo "installed" > files/etc/speedtest_cli_status
-          echo "1.2.0" > files/etc/speedtest_cli_version
-
+          # 2. Download & Extract Pre-built IPK iPerf3 Server dari Kiddin9
           mkdir -p /tmp/ipk_extract
           wget -O /tmp/ipk_extract/luci-app-iperf3-server.ipk "https://dl.openwrt.ai/packages-25.12/x86_64/kiddin9/luci-app-iperf3-server_3.0.0-r1_all.ipk"
           for ipk in /tmp/ipk_extract/*.ipk; do
@@ -329,18 +237,18 @@ jobs:
             rm -rf /tmp/ipk_extract/control* /tmp/ipk_extract/data* /tmp/ipk_extract/debian-binary
           done
           rm -rf /tmp/ipk_extract
-
+          # 3. Download APK modemband, modemdata, Arwi Theme, & Arwi Dashboard ke /files/root/
           wget -O files/root/modemdata-20260705-r1.apk https://github.com/4IceG/luci-app-modemdata/releases/download/1.0.32-r20260709/modemdata-20260705-r1.apk
           wget -O files/root/luci-app-modemdata-1.0.32-r20260709.apk https://github.com/4IceG/luci-app-modemdata/releases/download/1.0.32-r20260709/luci-app-modemdata-1.0.32-r20260709.apk
           wget -O files/root/modemband-20251215-r3.apk https://github.com/4IceG/luci-app-modemband/releases/download/1.0.31-r20260215/modemband-20251215-r3.apk
           wget -O files/root/luci-app-modemband-1.0.31-r20260215.apk https://github.com/4IceG/luci-app-modemband/releases/download/1.0.31-r20260215/luci-app-modemband-1.0.31-r20260215.apk
           wget -O files/root/luci-theme-Arwi-4.2.3_beta2-r1.apk https://github.com/derisamedia/luci-theme-arwi/releases/download/v4.2.3_beta2/luci-theme-Arwi-4.2.3_beta2-r1.apk
           wget -O files/root/luci-app-arwi-dashboard-1.2-r1.apk https://github.com/derisamedia/luci-app-arwi-dashboard/releases/download/1.2.0-APK/luci-app-arwi-dashboard-1.2-r1.apk
-
+          # Download REPO KEY 4IceG
           sudo mkdir -p /etc/apk/repositories.d/ /etc/apk/keys/
           echo 'https://github.com/4IceG/Modem-extras-apk/raw/refs/heads/main/myapk/packages.adb' | sudo tee -a /etc/apk/repositories.d/customfeeds.list
           sudo wget https://github.com/4IceG/Modem-extras-apk/raw/refs/heads/main/myapk/IceG-apkpub.pem -O /etc/apk/keys/IceG-apkpub.pem
-
+          # Download Firmware MediaTek & Qualcomm
           mkdir -p files/lib/firmware/mediatek/mt7927/
           wget -O files/lib/firmware/mediatek/mt7927/WIFI_MT6639_PATCH_MCU_2_1_hdr.bin "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7927/WIFI_MT6639_PATCH_MCU_2_1_hdr.bin"
           wget -O files/lib/firmware/mediatek/mt7927/WIFI_RAM_CODE_MT6639_2_1.bin "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7927/WIFI_RAM_CODE_MT6639_2_1.bin"
@@ -348,15 +256,19 @@ jobs:
           wget -O files/lib/firmware/ath12k/WCN7850/hw2.0/amss.bin "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/amss.bin"
           wget -O files/lib/firmware/ath12k/WCN7850/hw2.0/board-2.bin "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/board-2.bin"
           wget -O files/lib/firmware/ath12k/WCN7850/hw2.0/m3.bin "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0/m3.bin"
-
+          
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+        
       - name: Inject Custom DNA (Ultimate Branding, Auto-Install APK & Layout)
         run: |
           cd openwrt
           mkdir -p files/etc/uci-defaults
           mkdir -p files/etc/modprobe.d
-
+          
+          # Fix USB Autosuspend lewat Modprobe
           echo "options usbcore autosuspend=-1" > files/etc/modprobe.d/disable-usb-autosuspend.conf
-
+          # RC.LOCAL (CPU Performance)
           cat << 'RCLOCAL' > files/etc/rc.local
           #!/bin/sh
           for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
@@ -365,13 +277,14 @@ jobs:
           exit 0
           RCLOCAL
           chmod +x files/etc/rc.local
-
+          # INJEKSI UCI DEFAULTS
           cat << 'LEMSETUP' > files/etc/uci-defaults/99-lemwrt-final
           #!/bin/sh
-
+          
+          # 1. Identitas (Perintah 'passwd root' dihapus agar tidak HANG saat first boot)
           uci set system.@system[0].hostname='${{ github.event.inputs.set_hostname }}'
           uci commit system
-
+          # 2. Universal Bridge LAN & Global Network Settings
           uci delete network.lan
           uci set network.lan=interface
           uci set network.lan.device='br-lan'
@@ -392,7 +305,7 @@ jobs:
           uci set network.device_usb=device
           uci set network.device_usb.name='usb0'
           uci commit network
-
+          # 3. WiFi Setup
           uci set wireless.radio0.disabled='0'
           uci set wireless.radio0.band='5g'
           uci set wireless.radio0.channel='149'
@@ -404,7 +317,7 @@ jobs:
           uci set wireless.default_radio0.encryption='sae-mixed'
           uci set wireless.default_radio0.network='lan'
           uci commit wireless
-
+          # 4. EXECUTING AUTOMATIC APK INSTALLATION (DI-BACKGROUND MENGHINDARI BOOT HANG)
           (
             sleep 15
             if [ -d /root ] && [ -n "$(ls /root/*.apk 2>/dev/null)" ]; then
@@ -413,26 +326,23 @@ jobs:
               rm -f /root/*.apk
             fi
           ) &
-
+          # 5. AUTO-ENABLE BANDIX (HANYA ENABLE, JANGAN "start" KARENA BIKIN DEADLOCK)
           uci set bandix_plus.main.enabled='1' 2>/dev/null || uci set bandix.main.enabled='1' 2>/dev/null || true
           uci commit bandix_plus 2>/dev/null || uci commit bandix 2>/dev/null || true
           /etc/init.d/bandix-plus enable 2>/dev/null || /etc/init.d/bandix enable 2>/dev/null || true
-
+          # 6. PENDAFTARAN TEMA DAN OPTIMASI
           uci set luci.main.mediaurlbase='/luci-static/vantage' 2>/dev/null || uci set luci.main.mediaurlbase='/luci-static/argon'
           uci commit luci
           rm -f /tmp/luci-indexcache /tmp/luci-modulecache/*
           uci set modemmanager.@modemmanager[0].loglevel='ERR'
           uci set modemmanager.@modemmanager[0].enable_at_locking='0'
-
-          # RE-GROUPING MENU & REGISTER DASHBOARD
+          # 7. RE-GROUPING MENU & REGISTER DASHBOARD
           [ -f /usr/share/luci/menu.d/luci-app-statistics.json ] && sed -i 's/"admin\/statistics"/"admin\/statistics_root"/g' /usr/share/luci/menu.d/luci-app-statistics.json
           [ -f /usr/share/luci/menu.d/luci-app-nlbwmon.json ] && sed -i 's/"admin\/bandwidth"/"admin\/statistics_root"/g' /usr/share/luci/menu.d/luci-app-nlbwmon.json
           [ -f /usr/share/luci/menu.d/luci-app-vantage.json ] && sed -i 's/"admin\/status"/"admin\/status\/vantage"/g' /usr/share/luci/menu.d/luci-app-vantage.json
           [ -f /usr/share/luci/menu.d/luci-app-arwi-dashboard.json ] && sed -i 's/"admin\/status"/"admin\/status\/arwi"/g' /usr/share/luci/menu.d/luci-app-arwi-dashboard.json
           [ -f /usr/share/luci/menu.d/luci-app-proton2025-dashboard.json ] && sed -i 's/"admin\/status"/"admin\/status\/proton"/g' /usr/share/luci/menu.d/luci-app-proton2025-dashboard.json
-          
-          # MODEM Group (MWAN4 dipindahkan ke tab Modem)
-          [ -f /usr/share/luci/menu.d/luci-app-mwan4.json ] && sed -i 's/"admin\/network"/"admin\/modem"/g' /usr/share/luci/menu.d/luci-app-mwan4.json
+          [ -f /usr/share/luci/menu.d/luci-app-mwan3.json ] && sed -i 's/"admin\/network"/"admin\/modem"/g' /usr/share/luci/menu.d/luci-app-mwan3.json
           [ -f /usr/share/luci/menu.d/ModemManager.json ] && sed -i 's/"admin\/network"/"admin\/modem"/g' /usr/share/luci/menu.d/ModemManager.json
           [ -f /usr/share/luci/menu.d/luci-app-atinout.json ] && sed -i 's/"admin\/services"/"admin\/modem"/g' /usr/share/luci/menu.d/luci-app-atinout.json
           [ -f /usr/share/luci/menu.d/luci-app-3ginfo-lite.json ] && sed -i 's/"admin\/status"/"admin\/modem"/g' /usr/share/luci/menu.d/luci-app-3ginfo-lite.json
@@ -442,19 +352,14 @@ jobs:
           [ -f /usr/share/luci/menu.d/luci-app-5gmodem.json ] && sed -i 's/"admin\/services"/"admin\/modem"/g' /usr/share/luci/menu.d/luci-app-5gmodem.json
           [ -f /usr/share/luci/menu.d/luci-app-imei-changer.json ] && sed -i 's/"admin\/services"/"admin\/modem"/g' /usr/share/luci/menu.d/luci-app-imei-changer.json
           [ -f /usr/share/luci/menu.d/luci-app-imei-changer.json ] && sed -i 's/"admin\/network"/"admin\/modem"/g' /usr/share/luci/menu.d/luci-app-imei-changer.json
-
-          # SPEEDTEST Grouping Khusus
-          [ -f /usr/share/luci/menu.d/luci-app-netspeedtest.json ] && sed -i 's/"admin\/services"/"admin\/network"/g' /usr/share/luci/menu.d/luci-app-netspeedtest.json
-          [ -f /usr/share/luci/menu.d/luci-app-speedtest-onyx.json ] && sed -i 's/"admin\/services"/"admin\/network"/g' /usr/share/luci/menu.d/luci-app-speedtest-onyx.json
-          [ -f /usr/share/luci/menu.d/luci-app-iperf3-server.json ] && sed -i 's/"admin\/services"/"admin\/network"/g' /usr/share/luci/menu.d/luci-app-iperf3-server.json
-          [ -f /usr/share/luci/menu.d/luci-app-librespeed.json ] && sed -i 's/"admin\/services"/"admin\/network"/g' /usr/share/luci/menu.d/luci-app-librespeed.json
-
-          # SERVICES Group
+          
+          [ -f /usr/share/luci/menu.d/luci-app-netspeedtest.json ] && sed -i 's/"admin\/network"/"admin\/speedtest"/g; s/"admin\/services"/"admin\/speedtest"/g' /usr/share/luci/menu.d/luci-app-netspeedtest.json
+          [ -f /usr/share/luci/menu.d/luci-app-speedtest-onyx.json ] && sed -i 's/"admin\/services"/"admin\/speedtest"/g; s/"admin\/network"/"admin\/speedtest"/g' /usr/share/luci/menu.d/luci-app-speedtest-onyx.json
+          [ -f /usr/share/luci/menu.d/luci-app-iperf3-server.json ] && sed -i 's/"admin\/services"/"admin\/speedtest"/g; s/"admin\/network"/"admin\/speedtest"/g' /usr/share/luci/menu.d/luci-app-iperf3-server.json
           [ -f /usr/share/luci/menu.d/luci-app-bandix-plus.json ] && sed -i 's/"admin\/modem"/"admin\/services"/g; s/"admin\/network"/"admin\/services"/g' /usr/share/luci/menu.d/luci-app-bandix-plus.json
           [ -f /usr/share/luci/menu.d/luci-app-bandix.json ] && sed -i 's/"admin\/modem"/"admin\/services"/g; s/"admin\/network"/"admin\/services"/g' /usr/share/luci/menu.d/luci-app-bandix.json
           [ -f /usr/share/luci/menu.d/luci-app-ddnsto.json ] && sed -i 's/"admin\/services"/"admin\/services"/g' /usr/share/luci/menu.d/luci-app-ddnsto.json
-
-          # DNS, VPN, WIFI, NAS
+          
           [ -f /usr/share/luci/menu.d/luci-app-adguardhome.json ] && sed -i 's/"admin\/services"/"admin\/dns"/g' /usr/share/luci/menu.d/luci-app-adguardhome.json
           [ -f /usr/share/luci/menu.d/luci-app-adblock-plus.json ] && sed -i 's/"admin\/services"/"admin\/dns"/g' /usr/share/luci/menu.d/luci-app-adblock-plus.json
           [ -f /usr/share/luci/menu.d/luci-app-openvpn.json ] && sed -i 's/"admin\/services"/"admin\/vpn"/g' /usr/share/luci/menu.d/luci-app-openvpn.json
@@ -466,12 +371,11 @@ jobs:
           [ -f /usr/share/luci/menu.d/luci-app-filebrowser.json ] && sed -i 's/"admin\/services"/"admin\/nas"/g' /usr/share/luci/menu.d/luci-app-filebrowser.json
           [ -f /usr/share/luci/menu.d/luci-app-mini-diskmanager.json ] && sed -i 's/"admin\/nas"/"admin\/nas"/g' /usr/share/luci/menu.d/luci-app-mini-diskmanager.json
           [ -f /usr/share/luci/menu.d/luci-app-tinyfilemanager.json ] && sed -i 's/"admin\/system"/"admin\/nas"/g; s/"admin\/services"/"admin\/nas"/g' /usr/share/luci/menu.d/luci-app-tinyfilemanager.json
-
+          
           uci commit
           exit 0
           LEMSETUP
           chmod +x files/etc/uci-defaults/99-lemwrt-final
-
       - name: Load Configuration
         run: |
           cd openwrt
@@ -489,12 +393,13 @@ jobs:
           echo "CONFIG_PACKAGE_luci-ssl-openssl=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-ttyd=y" >> .config
           echo "CONFIG_PACKAGE_ttyd=y" >> .config
-
+          
           # Custom LuCI QManager App
           echo "CONFIG_PACKAGE_luci-app-qmanager=y" >> .config
+          # CPU Governor Control Tools
           echo "CONFIG_PACKAGE_cpufrequtils=y" >> .config
-
-          # USB Host Controllers & USB Utilities Support
+          
+          # USB Host Controllers & USB Utilities Support (lsusb)
           echo "CONFIG_PACKAGE_kmod-usb-core=y" >> .config
           echo "CONFIG_PACKAGE_kmod-usb2=y" >> .config
           echo "CONFIG_PACKAGE_kmod-usb3=y" >> .config
@@ -504,12 +409,10 @@ jobs:
           echo "CONFIG_PACKAGE_usbids=y" >> .config
           echo "CONFIG_PACKAGE_libusb-1.0-0=y" >> .config
           echo "CONFIG_PACKAGE_usbreset=y" >> .config
-
-          # Speedtest Apps & Libs
+          
+          # Dependensi Speedtest Onyx & NetSpeedTest
           echo "CONFIG_PACKAGE_luci-app-netspeedtest=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-speedtest-onyx=y" >> .config
-          echo "CONFIG_PACKAGE_luci-app-librespeed=y" >> .config
-          echo "CONFIG_PACKAGE_librespeed-go=y" >> .config
           echo "CONFIG_PACKAGE_iperf3=y" >> .config
           echo "CONFIG_PACKAGE_iperf3-ssl=y" >> .config
           echo "CONFIG_PACKAGE_jq=y" >> .config
@@ -521,15 +424,15 @@ jobs:
           echo "CONFIG_PACKAGE_libacl=y" >> .config
           echo "CONFIG_PACKAGE_libzstd=y" >> .config
           echo "CONFIG_PACKAGE_liblzma=y" >> .config
-
-          # iStoreOS Ecosystem
+          
+          # Paket Pilihan Ekosistem iStoreOS (Linkease)
           echo "CONFIG_PACKAGE_luci-app-istoreenhance=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-ddnsto=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-dockermanager=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-unishare=y" >> .config
           echo "CONFIG_PACKAGE_luci-lib-iform=y" >> .config
-
-          # LuCI Mobile API Support
+          
+          # LuCI Mobile API Support Backend & Backend Vantage Theme
           echo "CONFIG_PACKAGE_rpcd=y" >> .config
           echo "CONFIG_PACKAGE_rpcd-mod-luci=y" >> .config
           echo "CONFIG_PACKAGE_rpcd-mod-iwinfo=y" >> .config
@@ -537,7 +440,7 @@ jobs:
           echo "CONFIG_PACKAGE_iwinfo=y" >> .config
           echo "CONFIG_PACKAGE_libiwinfo=y" >> .config
           echo "CONFIG_PACKAGE_libiwinfo-lua=y" >> .config
-
+          
           # Themes & Dashboards
           echo "CONFIG_PACKAGE_luci-theme-vantage=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-vantage=y" >> .config
@@ -547,9 +450,10 @@ jobs:
           echo "CONFIG_PACKAGE_luci-app-arwi-dashboard=y" >> .config
           echo "CONFIG_PACKAGE_luci-theme-argon=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-argon-config=y" >> .config
+          # Paket TinyFileManager Muink
           echo "CONFIG_PACKAGE_luci-app-tinyfilemanager=y" >> .config
-
-          # PHP8
+          
+          # Dependensi PHP8 Lengkap
           echo "CONFIG_PACKAGE_php8=y" >> .config
           echo "CONFIG_PACKAGE_php8-cgi=y" >> .config
           echo "CONFIG_PACKAGE_php8-mod-ctype=y" >> .config
@@ -586,28 +490,12 @@ jobs:
           echo "CONFIG_PACKAGE_openssl-util=y" >> .config
           echo "CONFIG_PACKAGE_openssl=y" >> .config
           echo "CONFIG_PACKAGE_ca-certificates=y" >> .config
-          echo "CONFIG_PACKAGE_dnsmasq=n" >> .config
+          echo "CONFIG_PACKAGE_dnsmasq=y" >> .config
           echo "CONFIG_PACKAGE_dnsmasq-full=y" >> .config
-
-          # Full Firewall4 (NFTables) & MWAN4 Architecture
-          echo "CONFIG_PACKAGE_firewall=n" >> .config
-          echo "CONFIG_PACKAGE_firewall4=y" >> .config
-          echo "CONFIG_PACKAGE_nftables=y" >> .config
-          echo "CONFIG_PACKAGE_kmod-nft-core=y" >> .config
-          echo "CONFIG_PACKAGE_kmod-nft-nat=y" >> .config
-          echo "CONFIG_PACKAGE_kmod-nft-fib=y" >> .config
-          echo "CONFIG_PACKAGE_kmod-nft-tproxy=y" >> .config
-          echo "CONFIG_PACKAGE_kmod-nft-socket=y" >> .config
-          echo "CONFIG_PACKAGE_iptables-nft=y" >> .config
+          echo "CONFIG_PACKAGE_firewall=y" >> .config
+          echo "CONFIG_PACKAGE_iptables=y" >> .config
           echo "CONFIG_PACKAGE_iptables-mod-tproxy=y" >> .config
           echo "CONFIG_PACKAGE_kmod-ipt-tproxy=y" >> .config
-
-          # MWAN4 Multi-WAN (Disable MWAN3)
-          echo "CONFIG_PACKAGE_mwan3=n" >> .config
-          echo "CONFIG_PACKAGE_luci-app-mwan3=n" >> .config
-          echo "CONFIG_PACKAGE_mwan4=y" >> .config
-          echo "CONFIG_PACKAGE_luci-app-mwan4=y" >> .config
-
           echo "CONFIG_PACKAGE_logd=y" >> .config
           echo "CONFIG_PACKAGE_miniupnpd=y" >> .config
           echo "CONFIG_PACKAGE_ppp=y" >> .config
@@ -644,7 +532,6 @@ jobs:
           echo "CONFIG_PACKAGE_kmod-mac80211=y" >> .config
           echo "CONFIG_PACKAGE_kmod-tun=y" >> .config
           echo "CONFIG_PACKAGE_nano=y" >> .config
-
           # Wireless & Drivers
           echo "CONFIG_PACKAGE_kmod-mt7921e=y" >> .config
           echo "CONFIG_PACKAGE_mt7921bt-firmware=y" >> .config
@@ -655,15 +542,19 @@ jobs:
           echo "CONFIG_PACKAGE_wpad-openssl=y" >> .config
           echo "CONFIG_PACKAGE_kmod-iwlwifi=y" >> .config
           echo "CONFIG_PACKAGE_iwlwifi-firmware-ax200=y" >> .config
+          # Driver WiFi Qualcomm QCA9882
           echo "CONFIG_PACKAGE_kmod-ath10k=y" >> .config
           echo "CONFIG_PACKAGE_ath10k-firmware-qca988x=y" >> .config
           echo "CONFIG_PACKAGE_kmod-ath10k-ct=n" >> .config
+          # Driver WiFi Qualcomm ATH9K
           echo "CONFIG_PACKAGE_kmod-ath9k=y" >> .config
           echo "CONFIG_PACKAGE_kmod-ath9k-common=y" >> .config
           echo "CONFIG_PACKAGE_kmod-ath9k-htc=y" >> .config
           echo "CONFIG_PACKAGE_ath9k-htc-firmware=y" >> .config
+          # Driver WiFi Qualcomm ATH12K - chip QCN9274
           echo "CONFIG_PACKAGE_kmod-ath12k=y" >> .config
           echo "CONFIG_PACKAGE_ath12k-firmware-qcn9274=y" >> .config
+          # Driver WiFi Qualcomm ATH12K - chip WCN7850
           echo "CONFIG_PACKAGE_ath12k-firmware-wcn7850=y" >> .config
           echo "CONFIG_PACKAGE_ath12k-firmware-wcn7850-ct=y" >> .config
           echo "CONFIG_PACKAGE_ath12k-firmware-wcn7850-ct-full=y" >> .config
@@ -671,6 +562,7 @@ jobs:
           echo "CONFIG_PACKAGE_ath12k-firmware-wcn7850-ct-full-htt-wifi3=y" >> .config
           echo "CONFIG_PACKAGE_kmod-ath12k-ct=n" >> .config
           echo "CONFIG_PACKAGE_kmod-ath12k-htc=y" >> .config
+          # Driver WiFi MediaTek MT7925 & MT7927
           echo "CONFIG_PACKAGE_kmod-mt7925-common=y" >> .config
           echo "CONFIG_PACKAGE_kmod-mt7925-firmware=y" >> .config
           echo "CONFIG_PACKAGE_kmod-mt7925e=y" >> .config
@@ -678,26 +570,25 @@ jobs:
           echo "CONFIG_PACKAGE_kmod-mt7925s=y" >> .config
           echo "CONFIG_PACKAGE_kmod-mt792x-common=y" >> .config
           echo "CONFIG_PACKAGE_mt7925bt-firmware=y" >> .config
+          # Driver USB WiFi MT7922
           echo "CONFIG_PACKAGE_kmod-mt7922-common=y" >> .config
           echo "CONFIG_PACKAGE_kmod-mt7922-firmware=y" >> .config
           echo "CONFIG_PACKAGE_kmod-mt7922e=y" >> .config
           echo "CONFIG_PACKAGE_kmod-mt7922u=y" >> .config
           echo "CONFIG_PACKAGE_kmod-mt7922s=y" >> .config
+          # Driver WiFi TP-Link Archer T2U & T2U Plus (RTL8812AU / RTL8821AU)
           echo "CONFIG_PACKAGE_kmod-rtl8812au-ct=y" >> .config
           echo "CONFIG_PACKAGE_kmod-rtl8821au=y" >> .config
           echo "CONFIG_PACKAGE_rtl8821au-firmware=y" >> .config
-
           # Hardware Inspection Utils
           echo "CONFIG_PACKAGE_pciutils=y" >> .config
           echo "CONFIG_PACKAGE_pciids=y" >> .config
           echo "CONFIG_PACKAGE_libpci=y" >> .config
           echo "CONFIG_PACKAGE_sysfsutils=y" >> .config
-
           # User Management Utils (Shadow)
           echo "CONFIG_PACKAGE_shadow-utils=y" >> .config
           echo "CONFIG_PACKAGE_shadow-common=y" >> .config
           echo "CONFIG_PACKAGE_shadow-useradd=y" >> .config
-
           # Storage Monitoring & Software RAID
           echo "CONFIG_PACKAGE_smartmontools=y" >> .config
           echo "CONFIG_PACKAGE_smartd=y" >> .config
@@ -706,11 +597,9 @@ jobs:
           echo "CONFIG_PACKAGE_kmod-md-raid0=y" >> .config
           echo "CONFIG_PACKAGE_kmod-md-raid1=y" >> .config
           echo "CONFIG_PACKAGE_kmod-md-raid10=y" >> .config
-
           # Bandwidth & Traffic Monitoring
           echo "CONFIG_PACKAGE_nlbwmon=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-nlbwmon=y" >> .config
-
           # USB Tethering & USB Serial Drivers
           echo "CONFIG_PACKAGE_kmod-usb-net=y" >> .config
           echo "CONFIG_PACKAGE_kmod-usb-net-rndis=y" >> .config
@@ -719,7 +608,6 @@ jobs:
           echo "CONFIG_PACKAGE_kmod-usb-acm=y" >> .config
           echo "CONFIG_PACKAGE_usbmuxd=y" >> .config
           echo "CONFIG_PACKAGE_libimobiledevice=y" >> .config
-
           # Apps & NAS
           echo "CONFIG_PACKAGE_luci-app-samba4=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-filebrowser=y" >> .config
@@ -727,8 +615,8 @@ jobs:
           echo "CONFIG_PACKAGE_luci-app-adguardhome=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-atinout=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-3ginfo-lite=y" >> .config
+          echo "CONFIG_PACKAGE_luci-app-mwan3=y" >> .config
           echo "CONFIG_PACKAGE_socat=y" >> .config
-
           # Driver & Apps Lainnya
           echo "CONFIG_PACKAGE_kmod-usb-net-asix-ax88179=y" >> .config
           echo "CONFIG_PACKAGE_kmod-usb-net-rtl8152=y" >> .config
@@ -736,38 +624,31 @@ jobs:
           echo "CONFIG_PACKAGE_luci-app-statistics=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-openvpn=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-wireguard=y" >> .config
-
           # Bandix Plus Traffic Monitoring
           echo "CONFIG_PACKAGE_openwrt-bandix-plus=y" >> .config
           echo "CONFIG_PACKAGE_bandix-plus=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-bandix-plus=y" >> .config
-
           # Ekosistem iStore
           echo "CONFIG_PACKAGE_luci-app-store=y" >> .config
-
           # LuCI 5G Modem & IMEI Changer
           echo "CONFIG_PACKAGE_luci-app-5gmodem=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-imei-changer=y" >> .config
           echo "CONFIG_PACKAGE_sms-tool=y" >> .config
           echo "CONFIG_PACKAGE_atinout=y" >> .config
-
           # Custom Apps
           echo "CONFIG_PACKAGE_luci-app-internet-detector=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-poweroff=y" >> .config
           echo "CONFIG_PACKAGE_luci-app-lite-watchdog=y" >> .config
           echo "CONFIG_PACKAGE_apcontroller=y" >> .config
-
           # Driver LAN PCIe High-End
           echo "CONFIG_PACKAGE_kmod-ixgbe=y" >> .config
           echo "CONFIG_PACKAGE_kmod-e1000e=y" >> .config
           echo "CONFIG_PACKAGE_kmod-forcedeth=y" >> .config
-
           # Hardware Support
           echo "CONFIG_PACKAGE_igb=y" >> .config
           echo "CONFIG_PACKAGE_kmod-igb=y" >> .config
           echo "CONFIG_PACKAGE_kmod-igc=y" >> .config
           echo "CONFIG_PACKAGE_kmod-r8169=y" >> .config
-
           # RM520N / 5G Support
           echo "CONFIG_PACKAGE_kmod-mhi-bus=y" >> .config
           echo "CONFIG_PACKAGE_kmod-mhi-net=y" >> .config
@@ -783,12 +664,10 @@ jobs:
           echo "CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y" >> .config
           echo "CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y" >> .config
           make defconfig
-
       - name: Build Firmware
         run: |
           cd openwrt
           make -j$(nproc) -k || make -j1 V=s -k
-
       - name: Set Build Date
         id: date
         run: echo "date=$(date +'%d%m%Y')" >> "$GITHUB_OUTPUT"
@@ -796,5 +675,5 @@ jobs:
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LemWRT-UltraPro-MWAN4_${{ steps.date.outputs.date }}
+          name: LemWRT-UltraPro_${{ steps.date.outputs.date }}
           path: openwrt/bin/targets/x86/64/*.img.gz
