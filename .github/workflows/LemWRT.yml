@@ -33,7 +33,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
-            gettext git libncurses-dev libssl-dev python3-setuptools rsync unzip zlib1g-dev zstd p7zip-full binutils file wget curl jq time swig
+            gettext git libncurses-dev libssl-dev python3-setuptools rsync unzip zlib1g-dev zstd p7zip-full binutils file wget curl jq time swig cmake ninja-build
 
       - name: Clone OpenWrt & Auto-Detect Latest Kernel Snapshot
         run: |
@@ -202,13 +202,29 @@ jobs:
           git clone --depth 1 https://github.com/jerrykuku/luci-theme-argon.git
           git clone --depth 1 https://github.com/jerrykuku/luci-app-argon-config.git
 
-          # Clone 5G Modem Apps dari 4IceG & Repositori Lainnya
+          # Clone 5G Modem Apps + LPAC eSIM Build dari fildunsky & 4IceG
           git clone --depth 1 https://github.com/4IceG/luci-app-atinout.git
           git clone --depth 1 https://github.com/4IceG/luci-app-3ginfo-lite.git
           git clone --depth 1 https://github.com/4IceG/luci-app-internet-detector.git
           git clone --depth 1 https://github.com/4IceG/luci-app-mini-diskmanager.git
           git clone --depth 1 https://github.com/4IceG/luci-app-lite-watchdog.git
           git clone --depth 1 https://github.com/fildunsky/luci-app-5gmodem.git
+
+          # Integrasi lpac-build dari fildunsky (Override lpac bawaan feeds jika ada)
+          rm -rf ../feeds/packages/utils/lpac ../package/feeds/packages/lpac /tmp/lpac-build-repo
+          git clone --depth 1 https://github.com/fildunsky/lpac-build.git /tmp/lpac-build-repo
+          if [ -f "/tmp/lpac-build-repo/Makefile" ]; then
+            cp -a /tmp/lpac-build-repo ./lpac
+          elif [ -d "/tmp/lpac-build-repo/lpac" ]; then
+            cp -a /tmp/lpac-build-repo/lpac ./lpac
+          elif [ -d "/tmp/lpac-build-repo/package/lpac" ]; then
+            cp -a /tmp/lpac-build-repo/package/lpac ./lpac
+          else
+            cp -a /tmp/lpac-build-repo ./lpac-build
+          fi
+          rm -rf /tmp/lpac-build-repo
+
+          # Clone Apps Pendukung Lainnya
           git clone --depth 1 https://github.com/esirplayground/luci-app-poweroff.git
           git clone --depth 1 https://github.com/obsy/apcontroller.git
           git clone --depth 1 https://github.com/immortalwrt-collections/openwrt-filebrowser.git
@@ -343,10 +359,11 @@ jobs:
             fi
           ) &
 
-          # 5. AUTO-ENABLE BANDIX
+          # 5. AUTO-ENABLE BANDIX & PCSCD (Untuk eSIM LPAC PC/SC Reader)
           uci set bandix_plus.main.enabled='1' 2>/dev/null || uci set bandix.main.enabled='1' 2>/dev/null || true
           uci commit bandix_plus 2>/dev/null || uci commit bandix 2>/dev/null || true
           /etc/init.d/bandix-plus enable 2>/dev/null || /etc/init.d/bandix enable 2>/dev/null || true
+          /etc/init.d/pcscd enable 2>/dev/null || true
 
           # 6. PENDAFTARAN TEMA DAN OPTIMASI
           uci set luci.main.mediaurlbase='/luci-static/vantage' 2>/dev/null || uci set luci.main.mediaurlbase='/luci-static/argon'
@@ -490,6 +507,7 @@ jobs:
           CONFIG_PACKAGE_kmod-pptp=y
           CONFIG_PACKAGE_wget-ssl=y
           CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_libcurl=y
           CONFIG_PACKAGE_libpam=y
           CONFIG_PACKAGE_kmod-tun=y
           CONFIG_PACKAGE_nano=y
@@ -560,7 +578,7 @@ jobs:
           CONFIG_PACKAGE_luci-app-lite-watchdog=y
           CONFIG_PACKAGE_apcontroller=y
 
-          # LAN PCIe & 5G MHI/USB Modem Support
+          # LAN PCIe & 5G MHI/USB Modem + eSIM LPAC Support
           CONFIG_PACKAGE_kmod-ixgbe=y
           CONFIG_PACKAGE_kmod-e1000e=y
           CONFIG_PACKAGE_kmod-forcedeth=y
@@ -573,13 +591,22 @@ jobs:
           CONFIG_PACKAGE_kmod-mhi-wwan-ctrl=y
           CONFIG_PACKAGE_kmod-mhi-wwan-mbim=y
           CONFIG_PACKAGE_modemmanager=y
+          CONFIG_PACKAGE_libqmi=y
+          CONFIG_PACKAGE_qmi-utils=y
+          CONFIG_PACKAGE_libmbim=y
+          CONFIG_PACKAGE_mbim-utils=y
           CONFIG_PACKAGE_uqmi=y
+          CONFIG_PACKAGE_umbim=y
           CONFIG_PACKAGE_sms-tool=y
           CONFIG_PACKAGE_atinout=y
           CONFIG_PACKAGE_luci-app-atinout=y
           CONFIG_PACKAGE_luci-app-3ginfo-lite=y
           CONFIG_PACKAGE_luci-app-5gmodem=y
           CONFIG_PACKAGE_luci-app-imei-changer=y
+          CONFIG_PACKAGE_lpac=y
+          CONFIG_PACKAGE_pcscd=y
+          CONFIG_PACKAGE_ccid=y
+          CONFIG_PACKAGE_libpcsclite=y
           CONFIG_PACKAGE_kmod-usb-serial=y
           CONFIG_PACKAGE_kmod-usb-serial-option=y
           CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y
